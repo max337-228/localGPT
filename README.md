@@ -40,7 +40,7 @@ Watch this [video](https://youtu.be/JTbtGH3secI) to get started with LocalGPT.
 | ![](Documentation/images/Home.png) | ![](Documentation/images/Index%20Creation.png) | ![](Documentation/images/Retrieval%20Process.png) |
 > [!NOTE]
 > **🌌 HyperTreeSearch Fork — 8D Poincaré Ball Index Integration**
-> This fork replaces the heavy `LanceDB` / `PyMuPDF` ephemeral index in `rag_system/ask_folder.py` with **[HyperTreeSearch](https://github.com)** — a trainable hyperbolic projection (`384D -> 8D`) achieving **48x vector matrix compression** while preserving folder, Markdown, and Python AST hierarchies.
+> This fork replaces the heavy `LanceDB` / `PyMuPDF` ephemeral index in `rag_system/ask_folder.py` with **[HyperTreeSearch](https://github.com/max337-228/HyperTreeSearch)** — a trainable hyperbolic projection (`384D -> 8D`) achieving **48x vector matrix compression** while preserving folder, Markdown, and Python AST hierarchies.
 >
 > * **Full Repo (`2,098` nodes, `92` cross-folder AST imports):** Vector matrix compressed from **`3,147.0 KB` to `65.56 KB` (`48x`)**; peak Python memory **`9.87 MB`**.
 > * **Documentation (`786` nodes):** Vector matrix compressed from **`1,179.0 KB` to `24.56 KB`** (`530.7 KB` total `.htree` file) with zero `LanceDB` dependencies.
