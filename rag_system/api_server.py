@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 db = ChatDatabase()
 
 # Get the desired agent mode from environment variables, defaulting to 'default'
-AGENT_MODE = os.getenv("RAG_CONFIG_MODE", "default")
+AGENT_MODE = os.getenv("RAG_CONFIG_MODE", "hyperbolic")
 
 # --- Global Singletons ---
 # The agent and indexing pipeline are initialized once when the server starts so
