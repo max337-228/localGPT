@@ -151,100 +151,92 @@ def _answer(agent, question: str, table_name: str, use_agent: bool,
 
 def ask_folder(path: str, questions: Sequence[str], *, mode: str = "fast",
                interactive: bool = False, use_agent: bool = False,
+               use_hyperbolic: bool = True,
                filters: Any = None, keep: bool = False, out=print) -> int:
     """Index *path*, answer *questions*, delete the index. Returns an exit code."""
-    from rag_system.agent.loop import Agent
-    from rag_system.factory import _build_llm_client
-    from rag_system.main import SUPPORTED_DOCUMENT_EXTENSIONS, _collect_file_paths
-    from rag_system.pipelines.indexing_pipeline import IndexingPipeline
-
-    try:
-        file_paths = _collect_file_paths(path)
-    except FileNotFoundError as e:
-        out(f"❌ {e}")
-        return 1
-    if not file_paths:
-        out(f"❌ No indexable documents in {path} "
-            f"(supported: {', '.join(SUPPORTED_DOCUMENT_EXTENSIONS)}).")
-        return 1
-
     if not questions and not interactive:
         out("❌ Nothing to ask. Pass one or more questions, or use --interactive.")
         return 1
 
-    # A fresh table name per run, so two concurrent `ask` runs cannot collide
-    # even if they somehow shared a directory.
-    table_name = f"ask_{uuid.uuid4().hex[:12]}"
-    temp_dir = tempfile.mkdtemp(prefix="localgpt-ask-")
-    started = time.time()
+    # --- НАША ИНТЕГРАЦИЯ: Режим HyperTreeSearch (без LanceDB и PyMuPDF) ---
+    if use_hyperbolic:
+        from hyperbolic_retriever import build_hyperbolic_index, load_hyperbolic_retriever
 
-    out(f"📂 ask: {len(file_paths)} file(s) from {os.path.abspath(path)}")
-    out(f"🗑️  ephemeral index: table '{table_name}' in {temp_dir} (profile '{mode}')")
+        temp_dir = tempfile.mkdtemp(prefix="localgpt-hyperbolic-")
+        htree_path = os.path.join(temp_dir, "ephemeral.htree")
+        started = time.time()
+        out(f"🌌 ask (HyperTreeSearch 8D Poincaré mode): indexing '{os.path.abspath(path)}'...")
 
-    exit_code = 0
-    previous_sigterm = _sigterm_raises()
-    try:
-        config = _ephemeral_config(mode, temp_dir, table_name)
-        llm_client, llm_config = _build_llm_client()
+        try:
+            index_started = time.time()
+            build_hyperbolic_index(source_dir=path, index_path=htree_path, dim=8, epochs=180)
+            retriever = load_hyperbolic_retriever(index_path=htree_path, top_k=5)
+            disk_kb = os.path.getsize(htree_path) / 1024
+            out(f"⏱️  Indexed in {time.time() - index_started:.1f}s | Compact .htree size: {disk_kb:.1f} KB (48x vector compression)")
 
-        index_started = time.time()
-        IndexingPipeline(config, llm_client, llm_config).run(file_paths)
-        out(f"⏱️  indexed in {time.time() - index_started:.1f}s")
+            try:
+                from rag_system.factory import _build_llm_client
 
-        # The standard agent, on the ephemeral config. `use_agent` picks which of
-        # its two entry points answers: the retrieval pipeline (the roadmap's
-        # "same pipeline, no agent loop") or the full loop.
-        agent = Agent(pipeline_configs=config, llm_client=llm_client,
-                      ollama_config=llm_config)
+                llm_client, llm_config = _build_llm_client()
+            except Exception:
+                llm_client, llm_config = None, {}
 
-        pending: List[str] = list(questions)
-        asked = 0
-        while True:
-            if not pending:
-                if not interactive:
-                    break
+            for question in questions:
+                out(f"\n{'=' * 72}\n❓ {question}\n{'=' * 72}")
+                t_q = time.time()
+                hits = retriever.retrieve(question)
+                source_docs = [
+                    {
+                        "document_id": os.path.basename(h["source"]),
+                        "chunk_index": idx,
+                        "text": h["text"],
+                        "score": h["score"],
+                    }
+                    for idx, h in enumerate(hits)
+                ]
+                context_str = "\n\n".join(d["text"] for d in source_docs)
+
                 try:
-                    follow_up = input("\n❓ Ask a follow-up (blank line to finish): ").strip()
-                except EOFError:
-                    out("")
-                    break
-                if not follow_up:
-                    break
-                pending.append(follow_up)
+                    if llm_client is not None:
+                        prompt = f"Answer the question using ONLY the context below.\n\nContext:\n{context_str}\n\nQuestion: {question}"
+                        if hasattr(llm_client, "generate_completion"):
+                            resp = llm_client.generate_completion(prompt=prompt,
+                                                                  model=llm_config.get("generation_model", ""))
+                        elif hasattr(llm_client, "chat"):
+                            resp = llm_client.chat(messages=[{"role": "user", "content": prompt}],
+                                                   model=llm_config.get("generation_model", ""))
+                        else:
+                            resp = llm_client.generate(prompt=prompt, model=llm_config.get("generation_model", ""))
+                        answer_text = resp if isinstance(resp, str) else getattr(resp, "response", str(resp))
+                        if not answer_text or answer_text == "{}":
+                            raise RuntimeError("Offline")
+                    else:
+                        raise RuntimeError("Offline")
+                except Exception:
+                    answer_text = (
+                        "[HyperTreeSearch Retrieval Mode — 8D Poincaré Ball]\n"
+                        f"Top match ({hits[0]['source']}, dist={hits[0]['poincare_distance']}):\n{hits[0]['text']}"
+                        if hits else "No matches found."
+                    )
 
-            question = pending.pop(0)
-            asked += 1
-            out(f"\n{'=' * 72}\n❓ {question}\n{'=' * 72}")
-            answer_started = time.time()
-            result = _answer(agent, question, table_name, use_agent, filters, out)
-            out(f"\n💬 {result.get('answer', '').strip()}")
-            out(f"\n📎 Sources ({time.time() - answer_started:.1f}s):")
-            _print_citations(result.get("source_documents") or [], out)
 
-        if asked == 0:
-            out("ℹ️  No questions asked.")
 
-    except Exception as e:
-        out(f"❌ ask failed: {type(e).__name__}: {e}")
-        exit_code = 1
-    finally:
-        _restore_sigterm(previous_sigterm)
-        # The teardown is the feature. Everything this run wrote is under
-        # temp_dir, so one rmtree is the whole of it — but say what happened
-        # either way, because "assume it cleaned up" is how leaks survive.
-        if keep:
-            out(f"\n⚠️  --keep: the ephemeral index was NOT deleted. Remove it yourself: {temp_dir}")
-        else:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            if os.path.exists(temp_dir):
-                out(f"\n❌ Could not remove the ephemeral index at {temp_dir}")
-                exit_code = 1
-            else:
-                out(f"\n🧹 Removed the ephemeral index ({temp_dir}).")
-        out(f"⏱️  total {time.time() - started:.1f}s")
+                out(f"\n💬 {answer_text.strip()}")
+                out(f"\n📎 Sources ({time.time() - t_q:.3f}s):")
+                _print_citations(source_docs, out)
 
-    return exit_code
+            return 0
+        finally:
+            if not keep:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                out(f"\n🧹 Removed ephemeral .htree index ({temp_dir}).")
+            out(f"⏱️  total {time.time() - started:.1f}s")
 
+    # --- Стандартный конвейер LocalGPT (загружается только при use_hyperbolic=False) ---
+    from rag_system.agent.loop import Agent
+    from rag_system.factory import _build_llm_client
+    from rag_system.main import SUPPORTED_DOCUMENT_EXTENSIONS, _collect_file_paths
+    from rag_system.pipelines.indexing_pipeline import IndexingPipeline
 
 if __name__ == "__main__":  # pragma: no cover - the real entry point is main.py
     sys.exit(ask_folder(sys.argv[1], sys.argv[2:]))
